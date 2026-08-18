@@ -1,7 +1,7 @@
 import json
 import os
 from datetime import datetime
-from config import DATABASE_FILE
+from config import DATABASE_FILE, STATS_FILE
 
 
 class Database:
@@ -9,7 +9,9 @@ class Database:
 
     def __init__(self):
         self.file = DATABASE_FILE
+        self.stats_file = STATS_FILE
         self.data = self.load_data()
+        self.stats = self.load_stats()
 
     def load_data(self):
         """Load data from JSON file."""
@@ -21,6 +23,16 @@ class Database:
                 return self._get_empty_data()
         return self._get_empty_data()
 
+    def load_stats(self):
+        """Load stats from JSON file."""
+        if os.path.exists(self.stats_file):
+            try:
+                with open(self.stats_file, "r", encoding="utf-8") as file:
+                    return json.load(file)
+            except (OSError, json.JSONDecodeError):
+                return self._get_empty_stats()
+        return self._get_empty_stats()
+
     def _get_empty_data(self):
         return {
             "teams": {},
@@ -28,9 +40,18 @@ class Database:
             "user_teams": {},
         }
 
+    def _get_empty_stats(self):
+        return {
+            "teams": {},  # team_id -> {"name": "", "kills": 0, "placements": [], "total_points": 0, "matches": 0}
+        }
+
     def save(self):
         with open(self.file, "w", encoding="utf-8") as file:
             json.dump(self.data, file, indent=2)
+
+    def save_stats(self):
+        with open(self.stats_file, "w", encoding="utf-8") as file:
+            json.dump(self.stats, file, indent=2)
 
     def create_team(self, team_id, team_name, captain_id, captain_name, abbreviation, team_role_id):
         team = {
@@ -47,7 +68,18 @@ class Database:
         }
         self.data["teams"][str(team_id)] = team
         self.data["user_teams"][str(captain_id)] = str(team_id)
+        
+        # Initialize stats for this team
+        self.stats["teams"][str(team_id)] = {
+            "name": team_name,
+            "kills": 0,
+            "placements": [],
+            "total_points": 0,
+            "matches": 0
+        }
+        
         self.save()
+        self.save_stats()
         return team
 
     def get_team(self, team_id):
@@ -88,24 +120,9 @@ class Database:
         if not team:
             return False
         team["name"] = new_name
+        self.stats["teams"][str(team_id)]["name"] = new_name
         self.save()
-        return True
-
-    def set_team_logo(self, team_id, logo_url):
-        team = self.get_team(team_id)
-        if not team:
-            return False
-        team["logo_url"] = logo_url
-        self.save()
-        return True
-
-    def transfer_ownership(self, team_id, new_captain_id, new_captain_name):
-        team = self.get_team(team_id)
-        if not team:
-            return False
-        team["captain_id"] = new_captain_id
-        team["captain_name"] = new_captain_name
-        self.save()
+        self.save_stats()
         return True
 
     def disband_team(self, team_id):
@@ -115,73 +132,66 @@ class Database:
         for member in team["main_roster"] + team["substitutes"]:
             self.data["user_teams"].pop(str(member["user_id"]), None)
         del self.data["teams"][str(team_id)]
+        if str(team_id) in self.stats["teams"]:
+            del self.stats["teams"][str(team_id)]
         self.save()
+        self.save_stats()
         return True
 
     def get_user_team(self, user_id):
         team_id = self.data["user_teams"].get(str(user_id))
         return self.get_team(int(team_id)) if team_id else None
 
-    def create_scrim(self, scrim_id, scrim_name, creator_id):
-        scrim = {
-            "id": scrim_id,
-            "name": scrim_name,
-            "creator_id": creator_id,
-            "registered_teams": [],
-            "reserve_list": [],
-            "created_at": datetime.now().isoformat(),
-            "status": "open",
-        }
-        self.data["scrims"][str(scrim_id)] = scrim
-        self.save()
-        return scrim
-
-    def get_scrim(self, scrim_id):
-        return self.data["scrims"].get(str(scrim_id))
-
-    def scrim_exists(self, scrim_id):
-        return str(scrim_id) in self.data["scrims"]
-
-    def register_team_for_scrim(self, scrim_id, team_id):
-        scrim = self.get_scrim(scrim_id)
-        team = self.get_team(team_id)
-        if not scrim or not team:
-            return False, "Scrim or team not found"
-        if len(team["main_roster"]) < 4:
-            return False, f"Team needs at least 4 members on main roster ({len(team['main_roster'])}/4)"
-        if team_id in scrim["registered_teams"]:
-            return False, "Team already registered"
-        if team_id in scrim["reserve_list"]:
-            return False, "Team already on reserve list"
-        from config import MAX_TEAMS_IN_SCRIM
-        if len(scrim["registered_teams"]) < MAX_TEAMS_IN_SCRIM:
-            scrim["registered_teams"].append(team_id)
-            result = "registered"
-        else:
-            scrim["reserve_list"].append(team_id)
-            result = "reserve"
-        self.save()
-        return True, result
-
-    def remove_team_from_scrim(self, scrim_id, team_id):
-        scrim = self.get_scrim(scrim_id)
-        if not scrim:
+    # ===== STATS METHODS =====
+    def add_match_result(self, team_id, placement, kills):
+        """Add a match result for a team and calculate points."""
+        team_id_str = str(team_id)
+        
+        if team_id_str not in self.stats["teams"]:
             return False
-        removed = False
-        if team_id in scrim["registered_teams"]:
-            scrim["registered_teams"].remove(team_id)
-            removed = True
-            if scrim["reserve_list"]:
-                scrim["registered_teams"].append(scrim["reserve_list"].pop(0))
-        elif team_id in scrim["reserve_list"]:
-            scrim["reserve_list"].remove(team_id)
-            removed = True
-        if removed:
-            self.save()
-        return removed
+        
+        # Calculate points: kills + (26 - placement)
+        points = kills + (26 - placement)
+        
+        stats = self.stats["teams"][team_id_str]
+        stats["kills"] += kills
+        stats["placements"].append(placement)
+        stats["total_points"] += points
+        stats["matches"] += 1
+        
+        self.save_stats()
+        return True
 
-    def get_all_teams(self):
-        return list(self.data["teams"].values())
+    def get_leaderboard(self, limit=25):
+        """Get leaderboard sorted by total points (highest to lowest)."""
+        teams_list = []
+        for team_id, stats in self.stats["teams"].items():
+            teams_list.append({
+                "team_id": team_id,
+                "name": stats["name"],
+                "kills": stats["kills"],
+                "placements": stats["placements"],
+                "matches": stats["matches"],
+                "total_points": stats["total_points"],
+                "avg_placement": sum(stats["placements"]) / len(stats["placements"]) if stats["placements"] else 0
+            })
+        
+        # Sort by total_points descending
+        teams_list.sort(key=lambda x: x["total_points"], reverse=True)
+        return teams_list[:limit]
 
-    def get_all_scrims(self):
-        return list(self.data["scrims"].values())
+    def get_team_stats(self, team_id):
+        """Get stats for a specific team."""
+        return self.stats["teams"].get(str(team_id))
+
+    def reset_season(self):
+        """Reset all stats for a new season."""
+        for team_id in self.stats["teams"]:
+            self.stats["teams"][team_id] = {
+                "name": self.stats["teams"][team_id]["name"],
+                "kills": 0,
+                "placements": [],
+                "total_points": 0,
+                "matches": 0
+            }
+        self.save_stats()

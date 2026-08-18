@@ -11,6 +11,9 @@ load_dotenv()
 intents = discord.Intents.default()
 intents.message_content = True
 intents.members = True
+intents.guilds = True
+intents.guild_messages = True
+intents.message_content = True
 
 bot = commands.Bot(command_prefix="!", intents=intents)
 
@@ -26,7 +29,7 @@ async def on_ready():
         # Load cogs
         await bot.load_extension("cogs.teams")
         await bot.load_extension("cogs.scrims")
-        await bot.load_extension("cogs.ui")
+        await bot.load_extension("cogs.results")  # NEW: Results tracking cog
         print("✓ Cogs loaded successfully")
     except Exception as e:
         print(f"✗ Error loading cogs: {e}")
